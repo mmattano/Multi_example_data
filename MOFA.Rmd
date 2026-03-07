@@ -1,0 +1,358 @@
+---
+title: "z-score_MOFA_analysis"
+author: "Matthias Mattanovich"
+date: "07/13/2023"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# MOFA analysis of muliomics data
+
+### Load data
+
+First I'll load the libraries I need and import the data, the same way as I did for mixomics
+
+```{r load data}
+library(MOFA2)
+library(MOFAdata)
+library(data.table)
+library(ggplot2)
+library(tidyverse)
+library(ggpubr)
+library(utils)
+
+transcriptomics_log2_z <- read.csv('transcriptomics_log2.csv', row.names = 1)
+
+proteomics_log2_z <- read.csv('proteomics_log2.csv', row.names = 1)
+
+metabolomics_log2_z <- read.csv('metabolomics_filtered_log2.csv', row.names = 1)
+
+mofa_metadata <- read_csv2(file = "metadata.csv")
+```
+
+Look at the data distribution, for MOFA we want a distribution that is as Gaussian as possible.
+
+```{r trans z}
+data_long <- transcriptomics_log2_z %>%                          # Apply pivot_longer function
+  pivot_longer(colnames(transcriptomics_log2_z)) %>% 
+  as.data.frame()
+#head(data_long)   
+
+ggp3 <- ggplot(data_long, aes(x = value)) +    # Draw histogram & density
+  geom_histogram(aes(y = ..density..)) + 
+  geom_density(col = "turquoise3", size = 2) + 
+  facet_wrap(~ name, scales = "free")
+ggp3
+```
+
+```{r prot z}
+data_long <- proteomics_log2_z %>%                          # Apply pivot_longer function
+  pivot_longer(colnames(proteomics_log2_z)) %>% 
+  as.data.frame()
+#head(data_long)   
+
+ggp3 <- ggplot(data_long, aes(x = value)) +    # Draw histogram & density
+  geom_histogram(aes(y = ..density..)) + 
+  geom_density(col = "turquoise3", size = 2) + 
+  facet_wrap(~ name, scales = "free")
+ggp3
+```
+
+```{r met z}
+data_long <- metabolomics_log2_z %>%                          # Apply pivot_longer function
+  pivot_longer(colnames(metabolomics_log2_z)) %>% 
+  as.data.frame()
+#head(data_long)   
+
+ggp3 <- ggplot(data_long, aes(x = value)) +    # Draw histogram & density
+  geom_histogram(aes(y = ..density..)) + 
+  geom_density(col = "turquoise3", size = 2) + 
+  facet_wrap(~ name, scales = "free")
+ggp3
+```
+
+## Prepare MOFA analysis
+
+Next, the data needs to be transformed into the right shape for the analysis
+
+```{r prepare data for MOFA}
+mofa_metabolome <- data.matrix(metabolomics_log2_z)
+mofa_transcriptome <- data.matrix(transcriptomics_log2_z)
+mofa_proteome <- data.matrix(proteomics_log2_z)
+
+multiomics_data <- list(
+  "metabolome" = mofa_metabolome,
+  "transcriptome" = mofa_transcriptome,
+  "proteome" = mofa_proteome
+)
+```
+
+
+```{r initialize MOFA model}
+MOFAobject <- create_mofa(multiomics_data)
+
+plot_data_overview(MOFAobject, show_dimensions = FALSE)
+```
+
+
+```{r look at mofa options}
+data_opts <- get_default_data_options(MOFAobject)
+data_opts
+
+model_opts <- get_default_model_options(MOFAobject)
+model_opts$num_factors <- 4
+
+model_opts
+
+train_opts <- get_default_training_options(MOFAobject)
+train_opts$convergence_mode <- "slow"
+train_opts$seed <- 42
+
+train_opts
+```
+
+For now we'll use the default settings, except for the number of factors we want to see, I reduced that to 4 because our data isn't that large/complex
+
+## Train the model
+
+```{r train the MOFA model, echo=FALSE}
+MOFAobject <- prepare_mofa(MOFAobject,
+                           data_options = data_opts,
+                           model_options = model_opts,
+                           training_options = train_opts
+)
+
+MOFAobject <- run_mofa(MOFAobject, outfile="MOFA2_multiomics.hdf5", use_basilisk = TRUE)
+saveRDS(MOFAobject,"MOFA2_multiomics.rds")
+#MOFAobject <- readRDS("MOFA2_multiomics.rds")
+```
+
+Let's check out the model
+
+```{r overview of the trained MOFA model}
+slotNames(MOFAobject)
+names(MOFAobject@data)
+names(MOFAobject@expectations)
+dim(MOFAobject@expectations$Z$group1)
+dim(MOFAobject@expectations$W$metabolome)
+```
+
+
+```{r add sample metadata to the model}
+samples_metadata(MOFAobject) <- mofa_metadata
+```
+
+
+```{r look at the factors}
+plot_factor_cor(MOFAobject)
+
+plot_variance_explained(MOFAobject, max_r2=50)
+
+plot_variance_explained(MOFAobject, plot_total = T)[[2]]
+```
+
+So the results seem the same but using the z-scores seemingly reduced the dominance of the transcriptome, which is nice
+
+## Correlations / associations
+
+```{r}
+#correlate_factors_with_covariates(MOFAobject, 
+#                                  covariates = c("time.point"), 
+#                                  plot="log_pval"
+#)
+```
+
+```{r general distribution}
+plot_factor(MOFAobject, 
+  factors = 1, 
+  color_by = "time.point",
+  add_violin = TRUE,
+  dodge = TRUE
+)
+
+plot_factor(MOFAobject, 
+  factors = 2, 
+  color_by = "time.point",
+  add_violin = TRUE,
+  dodge = TRUE
+)
+
+plot_factor(MOFAobject, 
+  factors = 3, 
+  color_by = "time.point",
+  add_violin = TRUE,
+  dodge = TRUE
+)
+
+plot_factor(MOFAobject, 
+  factors = 4, 
+  color_by = "time.point",
+  add_violin = TRUE,
+  dodge = TRUE
+)
+```
+
+### Metabolome
+
+```{r metabolome factor 1}
+plot_weights(MOFAobject,
+             view = "metabolome",
+             factor = 1,
+             nfeatures = 10,     # Top number of features to highlight
+             scale = T           # Scale weights from -1 to 1
+)
+
+plot_top_weights(MOFAobject,
+                 view = "metabolome",
+                 factor = 1,
+                 nfeatures = 10,     # Top number of features to highlight
+                 scale = T           # Scale weights from -1 to 1
+)
+
+plot_data_heatmap(MOFAobject, 
+                  view = "metabolome",
+                  factor = 1,  
+                  features = 25,
+                  denoise = TRUE,
+                  cluster_rows = TRUE, cluster_cols = TRUE,
+                  show_rownames = TRUE, show_colnames = TRUE,
+                  scale = "row"
+)
+```
+
+```{r metabolome factor 2}
+plot_weights(MOFAobject,
+             view = "metabolome",
+             factor = 2,
+             nfeatures = 10,     # Top number of features to highlight
+             scale = T           # Scale weights from -1 to 1
+)
+
+plot_top_weights(MOFAobject,
+                 view = "metabolome",
+                 factor = 2,
+                 nfeatures = 10,     # Top number of features to highlight
+                 scale = T           # Scale weights from -1 to 1
+)
+
+plot_data_heatmap(MOFAobject, 
+                  view = "metabolome",
+                  factor = 2,  
+                  features = 25,
+                  denoise = TRUE,
+                  cluster_rows = TRUE, cluster_cols = TRUE,
+                  show_rownames = TRUE, show_colnames = TRUE,
+                  scale = "row"
+)
+```
+
+### Proteome
+
+```{r proteome factor 1}
+plot_weights(MOFAobject,
+             view = "proteome",
+             factor = 1,
+             nfeatures = 10,     # Top number of features to highlight
+             scale = T           # Scale weights from -1 to 1
+)
+
+plot_top_weights(MOFAobject,
+                 view = "proteome",
+                 factor = 1,
+                 nfeatures = 10,     # Top number of features to highlight
+                 scale = T           # Scale weights from -1 to 1
+)
+
+plot_data_heatmap(MOFAobject, 
+                  view = "proteome",
+                  factor = 1,  
+                  features = 25,
+                  denoise = TRUE,
+                  cluster_rows = TRUE, cluster_cols = TRUE,
+                  show_rownames = TRUE, show_colnames = TRUE,
+                  scale = "row"
+)
+```
+
+```{r proteome factor 2}
+plot_weights(MOFAobject,
+             view = "proteome",
+             factor = 2,
+             nfeatures = 10,     # Top number of features to highlight
+             scale = T           # Scale weights from -1 to 1
+)
+
+plot_top_weights(MOFAobject,
+                 view = "proteome",
+                 factor = 2,
+                 nfeatures = 10,     # Top number of features to highlight
+                 scale = T           # Scale weights from -1 to 1
+)
+
+plot_data_heatmap(MOFAobject, 
+                  view = "proteome",
+                  factor = 2,  
+                  features = 25,
+                  denoise = TRUE,
+                  cluster_rows = TRUE, cluster_cols = TRUE,
+                  show_rownames = TRUE, show_colnames = TRUE,
+                  scale = "row"
+)
+```
+
+### Transcriptome
+
+```{r transcriptome factor 1}
+plot_weights(MOFAobject,
+             view = "transcriptome",
+             factor = 1,
+             nfeatures = 10,     # Top number of features to highlight
+             scale = T           # Scale weights from -1 to 1
+)
+
+plot_top_weights(MOFAobject,
+                 view = "transcriptome",
+                 factor = 1,
+                 nfeatures = 10,     # Top number of features to highlight
+                 scale = T           # Scale weights from -1 to 1
+)
+
+plot_data_heatmap(MOFAobject, 
+                  view = "transcriptome",
+                  factor = 1,  
+                  features = 25,
+                  denoise = TRUE,
+                  cluster_rows = TRUE, cluster_cols = TRUE,
+                  show_rownames = TRUE, show_colnames = TRUE,
+                  scale = "row"
+)
+```
+
+```{r transcriptome factor 2}
+plot_weights(MOFAobject,
+             view = "transcriptome",
+             factor = 2,
+             nfeatures = 10,     # Top number of features to highlight
+             scale = T           # Scale weights from -1 to 1
+)
+
+plot_top_weights(MOFAobject,
+                 view = "transcriptome",
+                 factor = 2,
+                 nfeatures = 10,     # Top number of features to highlight
+                 scale = T           # Scale weights from -1 to 1
+)
+
+plot_data_heatmap(MOFAobject, 
+                  view = "transcriptome",
+                  factor = 2,  
+                  features = 25,
+                  denoise = TRUE,
+                  cluster_rows = TRUE, cluster_cols = TRUE,
+                  show_rownames = TRUE, show_colnames = TRUE,
+                  scale = "row"
+)
+```

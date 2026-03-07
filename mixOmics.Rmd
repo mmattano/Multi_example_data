@@ -1,0 +1,243 @@
+---
+title: "mixOmics"
+author: "Matthias Mattanovich"
+date: "07/13/2023"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(utils)
+library(mixOmics)
+set.seed(42)
+```
+
+# Multiomics analysis
+
+Hi! This is where I will start to analyze my fancy multiomics dataset.
+
+## Import and transform data
+
+```{r data import}
+transcriptomics_log2_z <- read.csv('transcriptomics_log2.csv', row.names = 1)
+
+proteomics_log2_z <- read.csv('proteomics_log2.csv', row.names = 1)
+
+metabolomics_log2_z <- read.csv('metabolomics_filtered_log2.csv', row.names = 1)
+```
+
+Let's try some fun stuff
+
+```{r mixOmics start}
+library(mixOmics)
+
+data = list(transcripts = t(na.omit(transcriptomics_log2_z)),
+            metabolites = t(na.omit(metabolomics_log2_z)),
+            proteins = t(na.omit(proteomics_log2_z)))
+
+lapply(data, dim)
+```
+```{r factor assignment}
+Y <- factor(c("0h",  "0h",  "0h",  "0h",  "0h",  "0h",  "4h",  "4h",  "4h",  "4h",  "4h",  "4h",  "24h", "24h", "24h", "24h", "24h", "24h"))
+summary(Y)
+```
+
+```{r Pairwise PLS Comparisons}
+list.keepX = c(250, 250) # select arbitrary values of features to keep
+list.keepY = c(250, 250)
+
+# generate three pairwise PLS models
+pls1 <- spls(data[["transcripts"]], data[["metabolites"]], 
+             keepX = list.keepX, keepY = c(94, 94))#c(171, 171))
+pls2 <- spls(data[["transcripts"]], data[["proteins"]], 
+             keepX = list.keepX, keepY = list.keepY)
+pls3 <- spls(data[["metabolites"]], data[["proteins"]], 
+             keepX = c(50,50), keepY = list.keepY)
+
+# plot features of first PLS
+plotVar(pls1, cutoff = 0.5, title = "(a) transcripts vs metabolites", 
+        legend = c("transcripts", "metabolites"), 
+        var.names = TRUE, style = 'graphics', 
+        pch = c(16, 17), cex = c(0.8,0.8), 
+        col = c('mediumpurple1', 'darkolivegreen3'))
+
+# plot features of second PLS
+plotVar(pls2, cutoff = 0.5, title = "(b) transcripts vs proteins", 
+        legend = c("transcripts", "proteins"), 
+        var.names = TRUE, style = 'graphics', 
+        pch = c(16, 17), cex = c(0.8,0.8), 
+        col = c('mediumpurple1', 'darkolivegreen3'))
+
+# plot features of third PLS
+plotVar(pls3, cutoff = 0.5, title = "(c) metabolites vs proteins", 
+        legend = c("metabolites", "proteins"), 
+        var.names = TRUE, style = 'graphics', 
+        pch = c(16, 17), cex = c(0.8,0.8), 
+        col = c('mediumpurple1', 'darkolivegreen3'))
+```
+
+```{r Pairwise PLS Comparisons data}
+# calculate correlation of transcripts and metabolites
+print(cor(pls1$variates$X, pls1$variates$Y))
+# calculate correlation of transcripts and proteins
+print(cor(pls2$variates$X, pls2$variates$Y))
+# calculate correlation of metabolites and proteins
+print(cor(pls3$variates$X, pls3$variates$Y))
+```
+
+## Initial DIABLO Model
+
+```{r design matrix}
+# for square matrix filled with 0.1s
+design = matrix(0.1, ncol = length(data), nrow = length(data), 
+                dimnames = list(names(data), names(data)))
+diag(design) = 0 # set diagonal to 0s
+
+design
+```
+
+```{r form basic DIABLO model}
+# form basic DIABLO model
+basic.diablo.model = block.splsda(X = data, Y = Y, ncomp = 4, design = design)
+
+# run component number tuning with repeated CV
+perf.diablo = perf(basic.diablo.model, validation = 'Mfold', 
+                   folds = 4, nrepeat = 4) 
+
+plot(perf.diablo, col = c("salmon", "darkolivegreen3", "turquoise3")) # plot output of tuning
+```
+
+```{r form basic DIABLO model data}
+# set the optimal ncomp value
+ncomp = perf.diablo$choice.ncomp$WeightedVote["Overall.BER", "centroids.dist"]
+if(ncomp < 2) {
+  ncomp <- 2
+}
+# show the optimal choice for ncomp for each dist metric
+perf.diablo$choice.ncomp$WeightedVote 
+```
+
+```{r Tuning the number of features}
+# set grid of values for each component to test
+test.keepX = list (transcripts = c(10),#c(1:9),# seq(10, 18, 2)),#, seq(20,30,5), seq(40,100,10)), 
+                   metabolites = c(10),#c(1:9),# seq(10, 18, 2)),#, seq(20,30,5), seq(40,100,10)),
+                   proteins = c(10))#c(1:9))#, seq(10, 18, 2)))#, seq(20,30,5), seq(40,100,10)))
+
+# run the feature selection tuning
+BPPARAM <- BiocParallel::MulticoreParam(workers = 2)#parallel::detectCores()-1)
+tune.MULTI = tune.block.splsda(X = data, Y = Y, ncomp = ncomp, 
+                              test.keepX = test.keepX, design = design,
+                              validation = 'Mfold', folds = 4, nrepeat = 10,
+                              dist = "centroids.dist", BPPARAM=BPPARAM)
+```
+
+And here we will get the number of features to select on each component. This also depends on the random starting seed so it might change if you run it multiple times
+
+```{r Showing the number of features}
+list.keepX = tune.MULTI$choice.keepX # set the optimal values of features to retain
+list.keepX
+```
+
+## Final model
+
+This is just the standard approach to train a reduced model rather than using all of the datapoints
+
+```{r Final model}
+# set the optimised DIABLO model
+final.diablo.model = block.splsda(X = data, Y = Y, ncomp = ncomp, 
+                          keepX = list.keepX, design = design)
+
+final.diablo.model$design # design matrix for the final model
+```
+
+The selected variables can be extracted with the function selectVar(), for example in the mRNA block, as seen below. Note that the stability of selected variables can be extracted from the output of the perf() function.
+
+```{r check vars}
+# the features selected to form the first component
+selectVar(final.diablo.model, block = 'transcripts', comp = 1)$transcripts$name 
+selectVar(final.diablo.model, block = 'metabolites', comp = 1)$metabolites$name 
+selectVar(final.diablo.model, block = 'proteins', comp = 1)$proteins$name
+
+selectVar(final.diablo.model, block = 'transcripts', comp = 2)$transcripts$name 
+selectVar(final.diablo.model, block = 'metabolites', comp = 2)$metabolites$name 
+selectVar(final.diablo.model, block = 'proteins', comp = 2)$proteins$name 
+```
+
+## Plots
+
+```{r Diagnostic correlation plot}
+plotDiablo(final.diablo.model, ncomp = 1, col.per.group = c("salmon", "darkolivegreen3", "turquoise3"))
+```
+
+```{r sample plots}
+plotIndiv(final.diablo.model, ind.names = FALSE, legend = TRUE, 
+          title = 'DIABLO Sample Plots', col.per.group = c("salmon", "darkolivegreen3", "turquoise3"))
+```
+
+```{r arrow plot}
+plotArrow(final.diablo.model, ind.names = FALSE, legend = TRUE, 
+          title = 'DIABLO', col.per.group = c("salmon", "darkolivegreen3", "turquoise3"))
+```
+
+```{r Variable plot}
+plotVar(final.diablo.model, var.names = FALSE, 
+        style = 'lattice', legend = TRUE,
+        pch = c(16, 17, 15), cex = c(0.8,0.8,0.8), 
+        col = c("salmon", "darkolivegreen3", "turquoise3"))
+```
+
+```{r circos plot}
+circosPlot(final.diablo.model, cutoff = 0.95, line = TRUE, comp = 1,
+           color.blocks= c("salmon", "darkolivegreen3", "turquoise3"),
+           color.cor = c("mediumpurple1","grey20"), size.labels = 1,
+           size.variables = 0.4, linkWidth = 0.3, showIntraLinks = FALSE, var.adj=-0.33)
+
+circosPlot(final.diablo.model, cutoff = 0.95, line = TRUE, comp = 2,
+           color.blocks= c("salmon", "darkolivegreen3", "turquoise3"),
+           color.cor = c("mediumpurple1","grey20"), size.labels = 1,
+           size.variables = 0.4, linkWidth = 0.3, showIntraLinks = FALSE, var.adj=-0.33)
+```
+
+```{r relevance network}
+#dev.off()
+#par(mar = c(1, 1, 1, 1))
+#network(final.diablo.model, blocks = c(1,2,3),
+#        color.node = c('darkorchid', 'brown1', 'lightgreen'), cutoff = 0.8,
+#        alpha.node = 0.5)
+```
+
+```{r}
+#library(igraph)
+#par(mar = c(1, 1, 1, 1))
+#my.network = network(final.diablo.model, blocks = c(1,2,3),
+#        color.node = c('darkorchid', 'brown1', 'lightgreen'), cutoff = 0.9)
+#write.graph(my.network$gR, file = "myNetwork.gml", format = "gml")
+```
+
+```{r loading weights}
+plotLoadings(final.diablo.model, comp = 1, contrib = 'max', method = 'median', size.name = 0.6, legend.color = c("salmon", "darkolivegreen3", "turquoise3"))
+plotLoadings(final.diablo.model, comp = 2, contrib = 'max', method = 'median', size.name = 0.6, legend.color = c("salmon", "darkolivegreen3", "turquoise3"))
+```
+
+```{r heatmap}
+#dev.off()
+n_colors <- 1000  # Number of colors in the gradient
+color_palette <- colorRampPalette(c("turquoise4", "turquoise3", "paleturquoise1", "lemonchiffon", "peachpuff", "salmon", "darkred"))(n_colors)
+#cimDiablo(final.diablo.model, margins = c(2, 18), size.legend = 1, color.blocks = c("salmon", "darkolivegreen3", #"turquoise3"), color.Y = c("gray60", "gray90", "gray70"), color = color_palette)
+#quartz.save("mixOmics_heatmap", type = "png", device = dev.cur(), dpi = 300)
+```
+
+## Performance of the model
+
+```{r Centroid distances}
+# run repeated CV performance evaluation
+perf.diablo = perf(final.diablo.model, validation = 'Mfold',
+                   folds = 4,
+                   M = 10, nrepeat = 10, 
+                   dist = 'centroids.dist') 
+
+perf.diablo$MajorityVote.error.rate
+
+perf.diablo$WeightedVote.error.rate
+```
+
